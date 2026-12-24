@@ -122,11 +122,17 @@ export async function generateToken(env, sys) {
   return signJwt(payload, secret);
 }
 
-export async function checkAuth(request, env, sys) {
-  if (await verifyToken(extractBearerToken(request), env, sys)) {
-    return true;
+// Return the credential that actually authenticated the request so sensitive
+// multi-step operations can bind to the same session across Cookie/Bearer use.
+export async function getAuthenticatedToken(request, env, sys) {
+  for (const token of [extractBearerToken(request), getCookieValue(request, AUTH_COOKIE_NAME)]) {
+    if (await verifyToken(token, env, sys)) return token;
   }
-  return verifyToken(getCookieValue(request, AUTH_COOKIE_NAME), env, sys);
+  return '';
+}
+
+export async function checkAuth(request, env, sys) {
+  return Boolean(await getAuthenticatedToken(request, env, sys));
 }
 
 export async function checkWebSocketAuth(request, env, sys) {
@@ -170,6 +176,28 @@ export function buildUaCookie(request, ua, maxAge = AUTH_COOKIE_MAX_AGE) {
 export function buildClearUaCookie(request) {
   const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
   return `${UA_COOKIE_NAME}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax${secure}`;
+}
+
+// 第三方 App / iOS 小组件的共享口令头。它只放宽只读可见范围（私有站点、隐藏服务器），
+// 不参与后台管理鉴权，避免把「能看」变成「能改」。
+export const APP_PASSWORD_HEADER = 'X-App-Password';
+
+// 常量时间比较，避免通过响应耗时逐位试探口令。
+function constantTimeEquals(a, b) {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+export function hasAppPasswordAccess(request, sys) {
+  const expected = String(sys?.app_password ?? '');
+  if (!expected) return false;
+  const provided = String(request?.headers?.get(APP_PASSWORD_HEADER) ?? '').trim();
+  if (!provided) return false;
+  return constantTimeEquals(provided, expected);
 }
 
 export async function validateCredentials(username, password, env, sys) {
